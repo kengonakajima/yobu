@@ -9,9 +9,9 @@ enum Judge {
         let reply: String
     }
 
-    /// `defaults write local.yobu judgeModel claude-haiku-5-5` switches to a faster, cheaper model.
+    /// `defaults write local.yobu judgeModel claude-opus-5-5` switches to a more capable model.
     static var model: String {
-        UserDefaults.standard.string(forKey: "judgeModel") ?? "claude-opus-5-5"
+        UserDefaults.standard.string(forKey: "judgeModel") ?? "claude-haiku-5-5"
     }
 
     private static let keyFiles = ["keys/for_dictation.txt", "keys/claude.md"].map {

@@ -44,7 +44,7 @@ CLI を使えない場合は HTTP で直接送る(127.0.0.1 だけで待ち受�
 ## 設定
 
 ```bash
-defaults write local.yobu judgeModel claude-haiku-5-5   # 判定のモデル(既定は claude-opus-5-5)
+defaults write local.yobu judgeModel claude-opus-5-5    # 判定と言い換えのモデル(既定は claude-haiku-5-5)
 defaults write local.yobu zundaStyle あまあま            # ずんだもんの声の種類(既定は ノーマル)
 defaults write local.yobu zundaTone off                 # 「〜なのだ」への言い換えをやめる
 defaults write local.yobu voice Kyoko                   # Mac の声の種類
