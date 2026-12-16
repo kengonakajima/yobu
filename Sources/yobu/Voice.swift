@@ -1,79 +1,6 @@
 import Foundation
 import AVFoundation
 
-/// Makes speech audio with Google's Gemini TTS. The key is read from ~/keys/gemini-tts-geminitest202501.txt.
-enum GoogleTTS {
-    /// `defaults write local.yobu googleModel gemini-3.8-flash-lite-tts` / `googleVoice Puck` to change.
-    static var model: String { UserDefaults.standard.string(forKey: "googleModel") ?? "gemini-3.8-flash-tts" }
-    static var voiceName: String { UserDefaults.standard.string(forKey: "googleVoice") ?? "Kore" }
-
-    static let apiKey: String? = {
-        if let env = ProcessInfo.processInfo.environment["GOOGLE_TTS_API_KEY"], !env.isEmpty { return env }
-        let file = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("keys/gemini-tts-geminitest202501.txt")
-        guard let s = try? String(contentsOf: file, encoding: .utf8),
-              let r = s.range(of: #"AIza[A-Za-z0-9_\-]+"#, options: .regularExpression) else { return nil }
-        return String(s[r])
-    }()
-
-    /// Returns audio AVAudioPlayer can play (WAV), or nil on any failure.
-    static func synthesize(_ text: String) async -> Data? {
-        guard let key = apiKey else { return nil }
-        let body: [String: Any] = [
-            "contents": [["parts": [["text": text]]]],
-            "generationConfig": [
-                "responseModalities": ["AUDIO"],
-                "speechConfig": ["voiceConfig": ["prebuiltVoiceConfig": ["voiceName": voiceName]]]
-            ]
-        ]
-        var req = URLRequest(url: URL(string:
-            "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")!)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 25
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(key, forHTTPHeaderField: "X-Goog-Api-Key")
-        do {
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
-            let (data, response) = try await URLSession.shared.data(for: req)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard status == 200 else {
-                log("google tts: HTTP \(status) \(String(decoding: data.prefix(300), as: UTF8.self))")
-                return nil
-            }
-            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let candidates = obj["candidates"] as? [[String: Any]],
-                  let content = candidates.first?["content"] as? [String: Any],
-                  let parts = content["parts"] as? [[String: Any]],
-                  let inline = parts.compactMap({ $0["inlineData"] as? [String: Any] }).first,
-                  let b64 = inline["data"] as? String,
-                  let audio = Data(base64Encoded: b64), !audio.isEmpty else {
-                log("google tts: no audio in the answer")
-                return nil
-            }
-            let mime = (inline["mimeType"] as? String ?? "").lowercased()
-            if mime.contains("wav") { return audio }
-            // Raw 16-bit mono PCM ("audio/L16;rate=24000"): put a WAV header in front.
-            var rate = 24000
-            if let r = mime.range(of: #"rate=(\d+)"#, options: .regularExpression),
-               let n = Int(mime[r].dropFirst(5)) { rate = n }
-            return wav(pcm: audio, rate: rate)
-        } catch {
-            log("google tts: \(error.localizedDescription)")
-            return nil
-        }
-    }
-
-    private static func wav(pcm: Data, rate: Int) -> Data {
-        func le<T: FixedWidthInteger>(_ v: T) -> Data { withUnsafeBytes(of: v.littleEndian) { Data($0) } }
-        var d = Data("RIFF".utf8)
-        d += le(UInt32(36 + pcm.count)) + Data("WAVEfmt ".utf8)
-        d += le(UInt32(16)) + le(UInt16(1)) + le(UInt16(1))
-        d += le(UInt32(rate)) + le(UInt32(rate * 2)) + le(UInt16(2)) + le(UInt16(16))
-        d += Data("data".utf8) + le(UInt32(pcm.count)) + pcm
-        return d
-    }
-}
-
 /// Makes speech audio with a VOICEVOX engine running on this Mac (ずんだもん). Nothing leaves this Mac.
 /// Usable only while the engine answers at 127.0.0.1:50021 (the VOICEVOX app, or the engine alone).
 enum VoiceVox {
@@ -137,7 +64,7 @@ enum VoiceVox {
     }
 }
 
-/// Reads text aloud: ずんだもん (VOICEVOX) while its engine is running, else Google's voice, else the Mac's.
+/// Reads text aloud: ずんだもん (VOICEVOX) while its engine is running, else the Mac's built-in voice.
 /// speak() returns when the reading ends or is stopped.
 @MainActor
 final class Voice: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
@@ -147,7 +74,7 @@ final class Voice: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate 
     private var madeBy: [String: String] = [:]
     private var token = 0                 // which speak() is current
     private var continuation: CheckedContinuation<Void, Never>?
-    /// Called while the Google voice is being fetched (a few seconds the first time for each text).
+    /// Called while the voice is being made (a few seconds the first time for each text).
     var onPreparing: (() -> Void)?
 
     private lazy var macVoice: AVSpeechSynthesisVoice? = {
@@ -184,10 +111,7 @@ final class Voice: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate 
                 return wav
             }
         }
-        if let hit = cache[text], madeBy[text] == "google" { return hit }
-        guard let data = await GoogleTTS.synthesize(text) else { return nil }
-        store(text, data, by: "google")
-        return data
+        return nil
     }
 
     private func store(_ text: String, _ data: Data, by: String) {
