@@ -290,8 +290,13 @@ final class CallCenter {
             while call.answer == nil, nextAt.timeIntervalSinceNow > 0.5 {
                 guard let heard = await listen(ear, call, until: nextAt) else { break }
                 if Judge.needsReplyWord && !Judge.isAddressed(heard) {
+                    if Judge.isPlainReply(heard) {
+                        // 「はい」「OKです」: plainly a reply, no need to call ずんだもん by name.
+                        answer(call, Answer(text: heard, how: "voice"))
+                        break
+                    }
                     // Someone else's voice, or talking to oneself: not sent anywhere, not logged.
-                    model.status = "「ずんだもん、…」と呼びかけた声だけを返事にします"
+                    model.status = "短い返事か、「ずんだもん、…」と呼びかけた声だけを返事にします"
                     await pause(1.5, call)
                     continue
                 }
@@ -328,7 +333,7 @@ final class CallCenter {
             let text = ear.text
             if text != last { last = text; lastChange = now }
             let left = max(0, Int(deadline.timeIntervalSince(now).rounded()))
-            let how = Judge.needsReplyWord ? "「ずんだもん、…」と呼びかけて返事をどうぞ" : "声で返事をどうぞ"
+            let how = Judge.needsReplyWord ? "「はい」「OK」か、「ずんだもん、…」と呼びかけて返事をどうぞ" : "声で返事をどうぞ"
             model.status = last.isEmpty ? "聞いています… \(how)(次の読み上げまで \(left) 秒)" : "聞いています: \(last)"
             if last.isEmpty {
                 if now >= deadline { return nil }
@@ -452,6 +457,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func quitApp() {
         NSApp.terminate(nil)
     }
+}
+
+// `yobu --classify "聞こえた文"` prints how that speech would be treated, without starting the app.
+if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--classify" {
+    for heard in CommandLine.arguments.dropFirst(2) {
+        let kind = Judge.isAddressed(heard) ? "呼びかけあり" : Judge.isPlainReply(heard) ? "短い返事" : "無視"
+        print("\(kind)\t\(heard)")
+    }
+    exit(0)
 }
 
 let app = NSApplication.shared

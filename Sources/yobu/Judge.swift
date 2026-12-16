@@ -67,11 +67,40 @@ enum Judge {
         var t = ""
         for u in heard.unicodeScalars {
             if u.value >= 0x30A1 && u.value <= 0x30F6, let h = Unicode.Scalar(u.value - 0x60) { t.unicodeScalars.append(h) }
-            else if !CharacterSet.whitespacesAndNewlines.contains(u) && !CharacterSet.punctuationCharacters.contains(u) {
+            else if !CharacterSet.whitespacesAndNewlines.contains(u) && !CharacterSet.punctuationCharacters.contains(u)
+                        && !CharacterSet.symbols.contains(u) {
                 t.unicodeScalars.append(u)
             }
         }
-        return t
+        return t.lowercased()
+    }
+
+    /// Words a plain, unmistakable reply is made of (after normalized()). An utterance that consists of
+    /// nothing but these, like 「はい、OKです」, is taken as a reply even without the reply word.
+    private static let plainWords: [String] = [
+        "はい", "うん", "ええ", "ok", "おっけー", "おーけー", "おけ",
+        "了解", "りょうかい", "わかった", "分かった", "わかりました", "分かりました", "承知", "しました",
+        "いい", "大丈夫", "だいじょうぶ", "問題ない", "問題ありません", "それで",
+        "お願い", "おねがい", "します", "よろしく", "どうぞ", "進めて", "すすめて", "やって", "そうして",
+        "いいえ", "だめ", "駄目", "やめて", "止めて", "とめて", "すとっぷ", "待って", "まって", "ちょっと", "あとで", "後で",
+        "ください", "下さい", "ありがとう", "聞こえた", "聞こえました", "聞こえてる", "聞こえてます", "聞こえています",
+        "です", "だよ", "よ", "ね"
+    ]
+
+    static func isPlainReply(_ heard: String) -> Bool {
+        let t = Array(normalized(heard))
+        guard !t.isEmpty, t.count <= 20 else { return false }
+        let words = plainWords.map(Array.init)
+        // Can the whole utterance be cut into plain words?
+        var reach = [Bool](repeating: false, count: t.count + 1)
+        reach[0] = true
+        for i in 0..<t.count where reach[i] {
+            for w in words where i + w.count <= t.count && Array(t[i..<(i + w.count)]) == w {
+                reach[i + w.count] = true
+            }
+        }
+        // Not just particles.
+        return reach[t.count] && !["です", "だよ", "よ", "ね", "します", "しました", "ください", "下さい"].contains(String(t))
     }
 
     static func isAddressed(_ heard: String) -> Bool {
