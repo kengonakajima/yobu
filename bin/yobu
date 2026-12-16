@@ -1,17 +1,18 @@
 #!/bin/zsh
 # yobu — 利用者を声で呼び出し、返事が来るまで待つ。返事は標準出力に出る。
 #
-#   yobu [-f 名前] [-t 秒] "読み上げる文"     呼び出して返事を待つ(文を省くと標準入力から読む)
+#   yobu [-f 名前] [-t 秒] [-r 秒] "読み上げる文"   呼び出して返事を待つ(文を省くと標準入力から読む)
 #   yobu wait <id> [-t 秒]                    前の呼び出しの返事を続けて待つ
 #   yobu cancel <id>                          呼び出しを取り消す
 #   yobu status                               いま鳴っている呼び出しの一覧
 #
 # 終了コード: 0 返事あり / 3 まだ返事なし(呼び出しは鳴り続けている) / 4 取り消された / 69 アプリにつながらない
+# -r は読み上げを繰り返す間隔(既定は 60 秒)。返事があるまで同じ文を読み直す。
 # -t の既定は 100 秒。エージェントのコマンド実行の制限時間より短くしておき、3 が返ったら yobu wait で続ける。
 set -u
 URL="${YOBU_URL:-http://127.0.0.1:9400}"
 
-usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; }
 
 cmd=call
 case "${1:-}" in
@@ -19,9 +20,10 @@ case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
 esac
 
-zparseopts -D -E f:=opt_f t:=opt_t || { usage >&2; exit 64; }
+zparseopts -D -E f:=opt_f t:=opt_t r:=opt_r || { usage >&2; exit 64; }
 from="${opt_f[2]:-${YOBU_FROM:-}}"
 wait="${opt_t[2]:-${YOBU_WAIT:-100}}"
+every="${opt_r[2]:-${YOBU_REPEAT:-}}"
 if [[ -z "$from" ]]; then
   if [[ -n "${CLAUDECODE:-}" ]]; then from="Claude"; else from="エージェント"; fi
 fi
@@ -50,7 +52,7 @@ case "$cmd" in
     text="$*"
     if [[ -z "$text" && ! -t 0 ]]; then text="$(cat)"; fi
     if [[ -z "$text" ]]; then usage >&2; exit 64; fi
-    print -rn -- "$text" | request -X POST -H "X-From: $from" -H "X-Wait: $wait" --data-binary @- "$URL/call"
+    print -rn -- "$text" | request -X POST -H "X-From: $from" -H "X-Wait: $wait" ${every:+-H} ${every:+"X-Repeat: $every"} --data-binary @- "$URL/call"
     ;;
   wait)
     [[ -n "${1:-}" ]] || { usage >&2; exit 64; }

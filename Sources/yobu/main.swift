@@ -45,11 +45,20 @@ final class Call {
     let created = Date()
     var answer: Answer?
     var answeredAt: Date?
+    /// Seconds from the start of one reading to the start of the next.
+    let repeatEvery: Double
 
-    init(from: String, text: String) {
+    /// `defaults write local.yobu repeatSeconds 30` changes the default interval.
+    static var defaultRepeat: Double {
+        let d = UserDefaults.standard.double(forKey: "repeatSeconds")
+        return d > 0 ? d : 60
+    }
+
+    init(from: String, text: String, repeatEvery: Double? = nil) {
         id = String(UUID().uuidString.prefix(8)).lowercased()
         self.from = from
         self.text = text
+        self.repeatEvery = max(10, repeatEvery ?? Call.defaultRepeat)
     }
 }
 
@@ -150,7 +159,8 @@ final class CallCenter {
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             from = from.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return .text(400, "読み上げる文がありません\n") }
-            let call = enqueue(from: from.isEmpty ? "エージェント" : from, text: text)
+            let every = Double(req.headers["x-repeat"] ?? req.query["repeat"] ?? "")
+            let call = enqueue(from: from.isEmpty ? "エージェント" : from, text: text, repeatEvery: every)
             return await result(of: call, wait: wait)
         case ("GET", "/wait"):
             guard let call = calls[req.query["id"] ?? ""] else { return .text(404, "その id の呼び出しはありません\n") }
@@ -185,8 +195,8 @@ final class CallCenter {
 
     // MARK: Queue
 
-    func enqueue(from: String, text: String) -> Call {
-        let call = Call(from: from, text: text)
+    func enqueue(from: String, text: String, repeatEvery: Double? = nil) -> Call {
+        let call = Call(from: from, text: text, repeatEvery: repeatEvery)
         calls[call.id] = call
         pending.append(call)
         log("call \(call.id) from=\(from) text=\(text.replacingOccurrences(of: "\n", with: " ⏎ "))")
@@ -261,17 +271,30 @@ final class CallCenter {
                 if !Task.isCancelled { self?.model.status = reading }
             }
             defer { prep.cancel() }
-            await voice.speak(spoken(call, round: round))
+            let roundStart = Date()
+            log("read \(call.id) #\(round)")
+            await voice.speak("\(call.from) からです。" + call.text)
             if call.answer != nil { break }
+            // The same message is read again `repeatEvery` seconds after this reading began, and never
+            // sooner than 8 s after it ended, so there is always time to answer.
+            let nextAt = max(roundStart.addingTimeInterval(call.repeatEvery), Date().addingTimeInterval(8))
 
             if let problem = await earReady.value {
                 if round == 1 { log("ear unavailable: \(problem)") }
                 model.status = "声は聞き取れません(\(problem))。ボタンか入力で返事してください"
-                await pause(6, call)
+                await pause(nextAt.timeIntervalSinceNow, call)
                 continue
             }
             try? await Task.sleep(for: .milliseconds(250))   // let the speaker's tail die out
-            if let heard = await listen(ear, call) {
+            // Keep listening until the next reading is due.
+            while call.answer == nil, nextAt.timeIntervalSinceNow > 0.5 {
+                guard let heard = await listen(ear, call, until: nextAt) else { break }
+                if Judge.needsReplyWord && !Judge.isAddressed(heard) {
+                    // Someone else's voice, or talking to oneself: not sent anywhere, not logged.
+                    model.status = "「ずんだもん、…」と呼びかけた声だけを返事にします"
+                    await pause(1.5, call)
+                    continue
+                }
                 model.status = "判定しています: \(heard)"
                 let verdict = await Judge.check(message: call.text, heard: heard)
                 if call.answer != nil { break }
@@ -282,8 +305,6 @@ final class CallCenter {
                 log("not a reply (\(call.id)): \(heard)")
                 model.status = "返事ではなさそうなので続けます: \(heard)"
                 await pause(1.5, call)
-            } else {
-                await pause(2, call)
             }
         }
         await ear.stop()
@@ -293,16 +314,8 @@ final class CallCenter {
         }
     }
 
-    private func spoken(_ call: Call, round: Int) -> String {
-        let head = "\(call.from) からです。"
-        if round == 1 || call.text.count <= 120 { return head + call.text }
-        // Long messages are read in full once; after that, just the opening.
-        let first = call.text.prefix(60)
-        return head + first + "。続きは画面にあります。返事をお願いします。"
-    }
-
-    /// Returns what was said (after ~1.6 s of silence), or nil if nothing was said for 8 s.
-    private func listen(_ ear: Ear, _ call: Call) async -> String? {
+    /// Returns what was said (after ~1.6 s of silence), or nil if nothing was said before `deadline`.
+    private func listen(_ ear: Ear, _ call: Call, until deadline: Date) async -> String? {
         ear.open()
         defer { ear.close() }
         let start = Date()
@@ -314,10 +327,12 @@ final class CallCenter {
             let now = Date()
             let text = ear.text
             if text != last { last = text; lastChange = now }
-            model.status = last.isEmpty ? "聞いています… 声で返事をどうぞ" : "聞いています: \(last)"
+            let left = max(0, Int(deadline.timeIntervalSince(now).rounded()))
+            let how = Judge.needsReplyWord ? "「ずんだもん、…」と呼びかけて返事をどうぞ" : "声で返事をどうぞ"
+            model.status = last.isEmpty ? "聞いています… \(how)(次の読み上げまで \(left) 秒)" : "聞いています: \(last)"
             if last.isEmpty {
-                if now.timeIntervalSince(start) > 8 { return nil }
-            } else if now.timeIntervalSince(lastChange) > 1.6 || now.timeIntervalSince(start) > 90 {
+                if now >= deadline { return nil }
+            } else if now.timeIntervalSince(lastChange) > quiet(last) || now.timeIntervalSince(start) > 90 {
                 await ear.flush()
                 try? await Task.sleep(for: .milliseconds(350))
                 let flushed = ear.text
@@ -328,6 +343,12 @@ final class CallCenter {
                 return flushed.isEmpty ? last : flushed
             }
         }
+    }
+
+    /// How long a silence ends the utterance. After just 「ずんだもん」 people pause before the reply itself,
+    /// so wait longer there.
+    private func quiet(_ heard: String) -> Double {
+        Judge.needsReplyWord && Judge.isOnlyReplyWord(heard) ? 5 : 1.6
     }
 
     private func pause(_ seconds: Double, _ call: Call) async {

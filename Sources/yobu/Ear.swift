@@ -74,6 +74,10 @@ final class Ear {
                 log("ear: recognition stream ended: \(error)")
             }
         }
+        // Bias recognition toward the reply word.
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = ["ずんだもん"]
+        try? await analyzer.setContext(context)
         try await analyzer.start(inputSequence: stream)
 
         let input = engine.inputNode
