@@ -1,0 +1,66 @@
+#!/bin/zsh
+# yobu — 利用者を声で呼び出し、返事が来るまで待つ。返事は標準出力に出る。
+#
+#   yobu [-f 名前] [-t 秒] "読み上げる文"     呼び出して返事を待つ(文を省くと標準入力から読む)
+#   yobu wait <id> [-t 秒]                    前の呼び出しの返事を続けて待つ
+#   yobu cancel <id>                          呼び出しを取り消す
+#   yobu status                               いま鳴っている呼び出しの一覧
+#
+# 終了コード: 0 返事あり / 3 まだ返事なし(呼び出しは鳴り続けている) / 4 取り消された / 69 アプリにつながらない
+# -t の既定は 100 秒。エージェントのコマンド実行の制限時間より短くしておき、3 が返ったら yobu wait で続ける。
+set -u
+URL="${YOBU_URL:-http://127.0.0.1:9400}"
+
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
+
+cmd=call
+case "${1:-}" in
+  wait|cancel|status) cmd=$1; shift ;;
+  -h|--help|help) usage; exit 0 ;;
+esac
+
+zparseopts -D -E f:=opt_f t:=opt_t || { usage >&2; exit 64; }
+from="${opt_f[2]:-${YOBU_FROM:-}}"
+wait="${opt_t[2]:-${YOBU_WAIT:-100}}"
+if [[ -z "$from" ]]; then
+  if [[ -n "${CLAUDECODE:-}" ]]; then from="Claude"; else from="エージェント"; fi
+fi
+
+# 本文のあとに「HTTP の番号 と 呼び出しの id」の行を付けて受け取る
+request() {
+  local out
+  out=$(curl -sS --max-time $((wait + 20)) -H 'Expect:' -w '\n%{http_code} %header{x-call-id}' "$@") || {
+    echo "yobu: アプリにつながりません($URL)。起動: launchctl kickstart -k gui/$UID/com.yobu.app" >&2
+    exit 69
+  }
+  local meta="${out##*$'\n'}"
+  local body="${out%$'\n'*}"
+  local code="${meta%% *}"
+  local id="${meta#* }"
+  case "$code" in
+    200) print -r -- "$body"; exit 0 ;;
+    202) echo "まだ返事がありません。呼び出しは鳴り続けています。続けて待つには: yobu wait $id"; exit 3 ;;
+    410) echo "呼び出しは取り消されました"; exit 4 ;;
+    *)   print -r -- "yobu: $code $body" >&2; exit 1 ;;
+  esac
+}
+
+case "$cmd" in
+  call)
+    text="$*"
+    if [[ -z "$text" && ! -t 0 ]]; then text="$(cat)"; fi
+    if [[ -z "$text" ]]; then usage >&2; exit 64; fi
+    print -rn -- "$text" | request -X POST -H "X-From: $from" -H "X-Wait: $wait" --data-binary @- "$URL/call"
+    ;;
+  wait)
+    [[ -n "${1:-}" ]] || { usage >&2; exit 64; }
+    request -H "X-Wait: $wait" "$URL/wait?id=$1"
+    ;;
+  cancel)
+    [[ -n "${1:-}" ]] || { usage >&2; exit 64; }
+    curl -sS -X POST "$URL/cancel?id=$1"
+    ;;
+  status)
+    curl -sS "$URL/status"; echo
+    ;;
+esac
