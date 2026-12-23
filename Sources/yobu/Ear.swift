@@ -74,9 +74,9 @@ final class Ear {
                 log("ear: recognition stream ended: \(error)")
             }
         }
-        // Bias recognition toward the reply word.
+        // Bias recognition toward the wake word and common reply words.
         let context = AnalysisContext()
-        context.contextualStrings[.general] = ["ずんだもん"]
+        context.contextualStrings[.general] = ["ずんだもん", "OK", "オーケー", "オッケー", "了解", "戻しました", "続けて"]
         try? await analyzer.setContext(context)
         try await analyzer.start(inputSequence: stream)
 

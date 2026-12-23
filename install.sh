@@ -8,6 +8,7 @@ ROOT="$PWD"
 
 mkdir -p ~/Library/Logs/yobu ~/.local/bin
 ln -sf "$ROOT/bin/yobu" ~/.local/bin/yobu
+ln -sf "$ROOT/bin/yobu-say" ~/.local/bin/yobu-say
 
 PLIST=~/Library/LaunchAgents/com.yobu.app.plist
 cat > "$PLIST" <<EOF

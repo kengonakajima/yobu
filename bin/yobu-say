@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""yobu-say — テキストを VOICEVOX で音声合成して再生するだけの単純な CLI（返事待ちなし）。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+def read_default(key: str) -> str | None:
+    try:
+        res = subprocess.run(
+            ["defaults", "read", "local.yobu", key],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if res.returncode == 0:
+            val = res.stdout.strip()
+            if val:
+                return val
+    except OSError:
+        pass
+    return None
+
+
+def http_request(
+    url: str,
+    *,
+    method: str = "GET",
+    data: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 10,
+) -> bytes:
+    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace").strip()
+        print(f"yobu-say: VOICEVOX エラー HTTP {e.code}: {detail}", file=sys.stderr)
+        sys.exit(1)
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        print(f"yobu-say: VOICEVOX エンジンにつながりません ({url}): {e}", file=sys.stderr)
+        print("起動確認: launchctl print gui/$UID/com.voicevox.engine", file=sys.stderr)
+        sys.exit(69)
+
+
+def fetch_speakers(base_url: str) -> list[dict]:
+    raw = http_request(f"{base_url}/speakers", timeout=5)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except json.JSONDecodeError as e:
+        print(f"yobu-say: /speakers の応答を解釈できません: {e}", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(data, list):
+        print("yobu-say: /speakers の応答形式が不正です", file=sys.stderr)
+        sys.exit(1)
+    return data
+
+
+def resolve_speaker_id(base_url: str, speaker_name: str, style_name: str) -> int:
+    speakers = fetch_speakers(base_url)
+    speaker = next((s for s in speakers if s.get("name") == speaker_name), None)
+    if speaker is None:
+        print(
+            f"yobu-say: 話者「{speaker_name}」が見つかりません。--list で一覧を確認してください。",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    styles = speaker.get("styles") or []
+    style = next((st for st in styles if st.get("name") == style_name), None)
+    if style is None and styles:
+        style = styles[0]
+    if style is None or "id" not in style:
+        print(f"yobu-say: 話者「{speaker_name}」のスタイルを取得できません。", file=sys.stderr)
+        sys.exit(1)
+    return int(style["id"])
+
+
+def list_speakers(base_url: str) -> None:
+    for s in fetch_speakers(base_url):
+        name = s.get("name", "")
+        for st in s.get("styles") or []:
+            print(f"{st.get('id')}\t{name}\t{st.get('name', '')}")
+
+
+def synthesize_wav(base_url: str, text: str, speaker_id: int, speed: float | None) -> bytes:
+    q = urllib.parse.urlencode({"text": text, "speaker": str(speaker_id)})
+    query_bytes = http_request(
+        f"{base_url}/audio_query?{q}",
+        method="POST",
+        data=b"",
+        timeout=10,
+    )
+    if speed is not None:
+        try:
+            query_obj = json.loads(query_bytes.decode("utf-8"))
+            query_obj["speedScale"] = speed
+            query_bytes = json.dumps(query_obj, ensure_ascii=False).encode("utf-8")
+        except json.JSONDecodeError as e:
+            print(f"yobu-say: audio_query の応答を解釈できません: {e}", file=sys.stderr)
+            sys.exit(1)
+
+    synth_q = urllib.parse.urlencode({"speaker": str(speaker_id)})
+    wav = http_request(
+        f"{base_url}/synthesis?{synth_q}",
+        method="POST",
+        data=query_bytes,
+        headers={"Content-Type": "application/json"},
+        timeout=60,
+    )
+    if not wav:
+        print("yobu-say: 音声データが空でした", file=sys.stderr)
+        sys.exit(1)
+    return wav
+
+
+def play_wav(wav: bytes) -> None:
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix="yobu-say-", suffix=".wav", delete=False) as f:
+            f.write(wav)
+            tmp_path = f.name
+        subprocess.run(["afplay", tmp_path], check=True)
+    except FileNotFoundError:
+        print("yobu-say: afplay が見つかりません（macOS が必要です）", file=sys.stderr)
+        sys.exit(1)
+    except subprocess.CalledProcessError as e:
+        print(f"yobu-say: 音声再生に失敗しました (exit={e.returncode})", file=sys.stderr)
+        sys.exit(e.returncode or 1)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def build_parser() -> argparse.ArgumentParser:
+    default_url = (
+        os.environ.get("VOICEVOX_URL")
+        or read_default("voicevoxURL")
+        or "http://127.0.0.1:50021"
+    ).rstrip("/")
+    default_name = os.environ.get("YOBU_SPEAKER") or "ずんだもん"
+    default_style = os.environ.get("YOBU_STYLE") or read_default("zundaStyle") or "ノーマル"
+    env_speaker_id = os.environ.get("YOBU_SPEAKER_ID")
+    default_speaker_id = int(env_speaker_id) if env_speaker_id and env_speaker_id.isdigit() else None
+
+    p = argparse.ArgumentParser(
+        prog="yobu-say",
+        description="テキストを受け取り、VOICEVOX で音声を再生するだけの単純な CLI（返事待ちなし）。",
+    )
+    p.add_argument(
+        "text",
+        nargs="*",
+        help="読み上げるテキスト（省略時は標準入力から読み込み）",
+    )
+    p.add_argument(
+        "-s",
+        "--speaker",
+        type=int,
+        default=default_speaker_id,
+        metavar="ID",
+        help="VOICEVOX の話者スタイル ID を直接指定（--name / --style より優先）",
+    )
+    p.add_argument(
+        "-n",
+        "--name",
+        default=default_name,
+        help=f"話者名（既定: {default_name}）",
+    )
+    p.add_argument(
+        "--style",
+        default=default_style,
+        help=f"スタイル名（既定: {default_style}）",
+    )
+    p.add_argument(
+        "--speed",
+        type=float,
+        default=None,
+        metavar="RATE",
+        help="話速の倍率（例: 1.2）",
+    )
+    p.add_argument(
+        "-u",
+        "--url",
+        default=default_url,
+        help=f"VOICEVOX エンジンの URL（既定: {default_url}）",
+    )
+    p.add_argument(
+        "--list",
+        action="store_true",
+        help="VOICEVOX で使える話者・スタイル・ID の一覧を表示",
+    )
+    return p
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+    base_url = args.url.rstrip("/")
+
+    if args.list:
+        list_speakers(base_url)
+        return
+
+    text = " ".join(args.text).strip()
+    if not text and not sys.stdin.isatty():
+        text = sys.stdin.read().strip()
+    if not text:
+        parser.print_usage(sys.stderr)
+        print("yobu-say: 読み上げるテキストを指定してください。", file=sys.stderr)
+        sys.exit(64)
+
+    speaker_id = (
+        args.speaker
+        if args.speaker is not None
+        else resolve_speaker_id(base_url, args.name, args.style)
+    )
+    wav = synthesize_wav(base_url, text, speaker_id, args.speed)
+    play_wav(wav)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

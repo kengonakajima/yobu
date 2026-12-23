@@ -2,6 +2,7 @@
 # yobu — 利用者を声で呼び出し、返事が来るまで待つ。返事は標準出力に出る。
 #
 #   yobu [-f 名前] [-t 秒] [-r 秒] "読み上げる文"   呼び出して返事を待つ(文を省くと標準入力から読む)
+#   yobu say [オプション] "読み上げる文"            VOICEVOX で読み上げるだけ(返事待ちなし)
 #   yobu wait <id> [-t 秒]                    前の呼び出しの返事を続けて待つ
 #   yobu cancel <id>                          呼び出しを取り消す
 #   yobu status                               いま鳴っている呼び出しの一覧
@@ -12,11 +13,12 @@
 set -u
 URL="${YOBU_URL:-http://127.0.0.1:9400}"
 
-usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
 
 cmd=call
 case "${1:-}" in
   wait|cancel|status) cmd=$1; shift ;;
+  say) shift; exec "${0:A:h}/yobu-say" "$@" ;;
   -h|--help|help) usage; exit 0 ;;
 esac
 

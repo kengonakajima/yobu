@@ -93,39 +93,51 @@ final class Voice: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate 
     }
 
     /// Fetch audio ahead of time so a later speak() starts at once.
-    func prepare(_ text: String) {
-        Task { _ = await audio(for: text) }
+    func prepare(_ text: String, zundafy: Bool = true) {
+        Task { _ = await audio(for: text, zundafy: zundafy) }
     }
 
-    private func audio(for text: String) async -> Data? {
+    private func cacheKey(for text: String, zundafy: Bool) -> String {
+        (zundafy ? "z:" : "r:") + text
+    }
+
+    private func audio(for text: String, zundafy: Bool) async -> Data? {
         if UserDefaults.standard.string(forKey: "tts") == "mac" { return nil }
+        let key = cacheKey(for: text, zundafy: zundafy)
         // The cache remembers which voice made the audio, so starting or stopping VOICEVOX takes effect
         // on the next reading.
         if await VoiceVox.isUp() {
-            if let hit = cache[text], madeBy[text] == "voicevox" { return hit }
-            // ずんだもん speaks his own way: 「〜なのだ」. Falls back to the text as written.
-            let zunda = UserDefaults.standard.string(forKey: "zundaTone") == "off" ? nil : await Judge.zundafy(text)
-            if let zunda { log("zunda: \(zunda.replacingOccurrences(of: "\n", with: " ⏎ "))") }
-            if let wav = await VoiceVox.synthesize(zunda ?? text) {
-                store(text, wav, by: "voicevox")
+            if let hit = cache[key], madeBy[key] == "voicevox" { return hit }
+            // ずんだもん speaks his own way: 「〜なのだ」. Skip zundafy when the text is already in ずんだもん tone.
+            let spoken: String
+            if zundafy && UserDefaults.standard.string(forKey: "zundaTone") != "off",
+               let zunda = await Judge.zundafy(text) {
+                log("zunda: \(zunda.replacingOccurrences(of: "\n", with: " ⏎ "))")
+                spoken = zunda
+            } else {
+                spoken = text
+            }
+            if let wav = await VoiceVox.synthesize(spoken) {
+                store(key, wav, by: "voicevox")
                 return wav
             }
         }
         return nil
     }
 
-    private func store(_ text: String, _ data: Data, by: String) {
+    private func store(_ key: String, _ data: Data, by: String) {
         if cache.count > 40 { cache.removeAll(); madeBy.removeAll() }
-        if madeBy[text] != by { log("voice: \(by)") }
-        cache[text] = data
-        madeBy[text] = by
+        if madeBy[key] != by { log("voice: \(by)") }
+        cache[key] = data
+        madeBy[key] = by
     }
 
-    func speak(_ text: String) async {
+    func speak(_ text: String, zundafy: Bool = true) async {
         token += 1
         let mine = token
-        if cache[text] == nil { onPreparing?() }
-        let data = await audio(for: text)
+        let key = cacheKey(for: text, zundafy: zundafy)
+        if cache[key] == nil { onPreparing?() }
+        let data = await audio(for: text, zundafy: zundafy)
         guard mine == token else { return }   // stopped while fetching
 
         // If the end is never reported, don't let the call hang silently.
